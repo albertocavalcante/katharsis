@@ -70,11 +70,29 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 # Build with Bazel (from monorepo root)
 bazel build //katharsis:katharsis
 
+# Use a specific Xcode version (for cache sharing)
+bazel build //katharsis:katharsis --xcode_version=17C52
+
 # Switch back to CLT if needed:
 sudo xcode-select -s /Library/Developer/CommandLineTools
 ```
 
 **Note:** If you only have Command Line Tools installed, use Swift PM instead - it works fine with just CLT.
+
+#### Xcode Version Management
+
+We lock Xcode versions for reproducible builds and cache sharing. See `//tools/platforms/BUILD.bazel` for configured versions.
+
+To update Xcode versions:
+```bash
+./tools/platforms/xcode_versions.py --generate --count=3
+```
+
+#### Remote Build Execution (RBE)
+
+For large-scale CI, you can use multi-platform RBE to run builds on Linux CI agents while executing on remote macOS executors. This is what Reddit uses for 30-54% faster builds.
+
+See [docs/bazel-rbe.md](/docs/bazel-rbe.md) for setup instructions.
 
 ## Usage
 

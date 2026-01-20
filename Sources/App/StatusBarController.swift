@@ -8,6 +8,11 @@ class StatusBarController {
     private var monitors: [String: FSEventsMonitor] = [:]
     private var cleanedCount: Int = 0
 
+    /// Check if we can use UserNotifications (requires proper app bundle)
+    private var canUseNotifications: Bool {
+        Bundle.main.bundleIdentifier != nil
+    }
+
     init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
@@ -135,6 +140,12 @@ class StatusBarController {
     }
 
     private func showNotification(title: String, body: String) {
+        // Fall back to console when running as unbundled executable (swift run)
+        guard canUseNotifications else {
+            print("[Katharsis] \(title): \(body)")
+            return
+        }
+
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -154,6 +165,12 @@ class StatusBarController {
     }
 
     private func requestNotificationPermission() {
+        // Skip when running as unbundled executable (swift run)
+        guard canUseNotifications else {
+            print("[Katharsis] Notifications unavailable (no bundle identifier)")
+            return
+        }
+
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             if let error = error {
                 print("[Katharsis] Notification permission error: \(error.localizedDescription)")

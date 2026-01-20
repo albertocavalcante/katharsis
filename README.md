@@ -55,7 +55,9 @@ swift run katharsis
 
 ### Bazel
 
-Requires **full Xcode** (not just Command Line Tools):
+Requires **full Xcode** (not just Command Line Tools).
+
+**Why?** `rules_swift` uses Apple's toolchain which requires Xcode for SDK paths, frameworks, and linker. There's no hermetic Swift toolchain for macOS - even custom swift.org toolchains require Xcode installed.
 
 ```bash
 # Check your Xcode setup
@@ -67,7 +69,12 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
 # Build with Bazel (from monorepo root)
 bazel build //katharsis:katharsis
+
+# Switch back to CLT if needed:
+sudo xcode-select -s /Library/Developer/CommandLineTools
 ```
+
+**Note:** If you only have Command Line Tools installed, use Swift PM instead - it works fine with just CLT.
 
 ## Usage
 

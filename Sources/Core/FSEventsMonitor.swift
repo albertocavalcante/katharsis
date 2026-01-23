@@ -1,17 +1,17 @@
 import CoreServices
 import Foundation
 
-class FSEventsMonitor {
+public class FSEventsMonitor {
     private let path: String
     private let callback: (String) -> Void
     private var stream: FSEventStreamRef?
 
-    init(path: String, callback: @escaping (String) -> Void) {
+    public init(path: String, callback: @escaping (String) -> Void) {
         self.path = path
         self.callback = callback
     }
 
-    func start() {
+    public func start() {
         let pathsToWatch = [path] as CFArray
 
         var context = FSEventStreamContext(
@@ -24,21 +24,21 @@ class FSEventsMonitor {
 
         let flags = UInt32(
             kFSEventStreamCreateFlagUseCFTypes |
-            kFSEventStreamCreateFlagFileEvents |
-            kFSEventStreamCreateFlagNoDefer
+                kFSEventStreamCreateFlagFileEvents |
+                kFSEventStreamCreateFlagNoDefer
         )
 
         guard let stream = FSEventStreamCreate(
             kCFAllocatorDefault,
-            { (_, info, numEvents, eventPaths, eventFlags, _) in
-                guard let info = info else { return }
+            { _, info, numEvents, eventPaths, eventFlags, _ in
+                guard let info else { return }
                 let monitor = Unmanaged<FSEventsMonitor>.fromOpaque(info).takeUnretainedValue()
 
                 guard let paths = unsafeBitCast(eventPaths, to: NSArray.self) as? [String] else {
                     return
                 }
 
-                for i in 0..<numEvents {
+                for i in 0 ..< numEvents {
                     let path = paths[i]
                     let flags = eventFlags[i]
 
@@ -46,7 +46,7 @@ class FSEventsMonitor {
                     let isCreated = (flags & UInt32(kFSEventStreamEventFlagItemCreated)) != 0
                     let isFile = (flags & UInt32(kFSEventStreamEventFlagItemIsFile)) != 0
 
-                    if isCreated && isFile {
+                    if isCreated, isFile {
                         monitor.callback(path)
                     }
                 }
@@ -68,8 +68,8 @@ class FSEventsMonitor {
         print("[Katharsis] Started monitoring: \(path)")
     }
 
-    func stop() {
-        guard let stream = stream else { return }
+    public func stop() {
+        guard let stream else { return }
 
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)

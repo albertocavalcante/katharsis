@@ -1,28 +1,34 @@
 import DiskArbitration
 import Foundation
 
-struct MountedVolume {
-    let name: String
-    let path: String
-    let fileSystem: String
+public struct MountedVolume {
+    public let name: String
+    public let path: String
+    public let fileSystem: String
 
-    var isExFATOrFAT32: Bool {
+    public init(name: String, path: String, fileSystem: String) {
+        self.name = name
+        self.path = path
+        self.fileSystem = fileSystem
+    }
+
+    public var isExFATOrFAT32: Bool {
         let fs = fileSystem.lowercased()
         return fs.contains("exfat") || fs.contains("fat32") || fs.contains("msdos")
     }
 }
 
-class VolumeWatcher {
+public class VolumeWatcher {
     private var session: DASession?
     private let onMount: (MountedVolume) -> Void
     private let onUnmount: (MountedVolume) -> Void
 
-    init(onMount: @escaping (MountedVolume) -> Void, onUnmount: @escaping (MountedVolume) -> Void) {
+    public init(onMount: @escaping (MountedVolume) -> Void, onUnmount: @escaping (MountedVolume) -> Void) {
         self.onMount = onMount
         self.onUnmount = onUnmount
     }
 
-    func startWatching() {
+    public func startWatching() {
         guard let session = DASessionCreate(kCFAllocatorDefault) else {
             print("[Katharsis] Failed to create DiskArbitration session")
             return
@@ -36,7 +42,7 @@ class VolumeWatcher {
             session,
             nil,
             { disk, context in
-                guard let context = context else { return }
+                guard let context else { return }
                 let watcher = Unmanaged<VolumeWatcher>.fromOpaque(context).takeUnretainedValue()
                 watcher.handleDiskAppeared(disk)
             },
@@ -48,7 +54,7 @@ class VolumeWatcher {
             session,
             nil,
             { disk, context in
-                guard let context = context else { return }
+                guard let context else { return }
                 let watcher = Unmanaged<VolumeWatcher>.fromOpaque(context).takeUnretainedValue()
                 watcher.handleDiskDisappeared(disk)
             },
@@ -59,8 +65,8 @@ class VolumeWatcher {
         scanMountedVolumes()
     }
 
-    func stopWatching() {
-        if let session = session {
+    public func stopWatching() {
+        if let session {
             DASessionSetDispatchQueue(session, nil)
         }
         session = nil
@@ -112,7 +118,8 @@ class VolumeWatcher {
             var isDirectory: ObjCBool = false
 
             guard fileManager.fileExists(atPath: volumePath, isDirectory: &isDirectory),
-                  isDirectory.boolValue else {
+                  isDirectory.boolValue
+            else {
                 continue
             }
 

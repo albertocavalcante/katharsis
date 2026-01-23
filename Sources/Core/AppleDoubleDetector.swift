@@ -8,14 +8,14 @@ import Foundation
 ///
 /// This prevents false positives from files that happen to start with "._"
 /// but aren't actually AppleDouble files.
-enum AppleDoubleDetector {
+public enum AppleDoubleDetector {
     /// AppleDouble magic number (big-endian)
-    static let magicNumber: UInt32 = 0x00051607
+    public static let magicNumber: UInt32 = 0x0005_1607
 
     /// Checks if a file at the given path is a valid AppleDouble file.
     /// - Parameter path: The file path to check
     /// - Returns: `true` if the file is an AppleDouble file
-    static func isAppleDouble(at path: String) -> Bool {
+    public static func isAppleDouble(at path: String) -> Bool {
         let url = URL(fileURLWithPath: path)
 
         // Quick check: filename must start with "._"
@@ -31,7 +31,8 @@ enum AppleDoubleDetector {
         defer { try? handle.close() }
 
         guard let data = try? handle.read(upToCount: 4),
-              data.count == 4 else {
+              data.count == 4
+        else {
             return false
         }
 
@@ -46,31 +47,45 @@ enum AppleDoubleDetector {
     /// Scans a directory for AppleDouble files.
     /// - Parameter path: The directory path to scan
     /// - Returns: Array of paths to AppleDouble files
-    static func findAppleDoubleFiles(in path: String) -> [String] {
+    public static func findAppleDoubleFiles(in path: String) -> [String] {
         let fileManager = FileManager.default
         var results: [String] = []
 
-        // Include hidden files since ._ files are "hidden"
-        guard let enumerator = fileManager.enumerator(
-            at: URL(fileURLWithPath: path),
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else {
-            return results
-        }
+        // Use shell ls to reliably list all files including hidden AppleDouble files
+        // (FileManager.contentsOfDirectory doesn't return ._ files on macOS)
+        func scanDirectory(_ dirPath: String) {
+            let lsResult = ProcessRunner.run("ls", args: ["-la", dirPath])
+            guard lsResult.success else { return }
 
-        while let url = enumerator.nextObject() as? URL {
-            let filename = url.lastPathComponent
+            let lines = lsResult.stdout.components(separatedBy: "\n")
+            for line in lines {
+                let components = line.components(separatedBy: " ").filter { !$0.isEmpty }
+                guard components.count >= 9 else { continue }
+                let filename = components[8...].joined(separator: " ")
 
-            // Quick filter: must start with "._"
-            guard filename.hasPrefix("._") else { continue }
+                // Skip . and ..
+                if filename == "." || filename == ".." { continue }
 
-            // Validate it's actually an AppleDouble file
-            if isAppleDouble(at: url.path) {
-                results.append(url.path)
+                let itemPath = (dirPath as NSString).appendingPathComponent(filename)
+                var isDirectory: ObjCBool = false
+
+                guard fileManager.fileExists(atPath: itemPath, isDirectory: &isDirectory) else {
+                    continue
+                }
+
+                if isDirectory.boolValue {
+                    // Recursively scan subdirectories
+                    scanDirectory(itemPath)
+                } else if filename.hasPrefix("._") {
+                    // Potential AppleDouble file - validate magic bytes
+                    if isAppleDouble(at: itemPath) {
+                        results.append(itemPath)
+                    }
+                }
             }
         }
 
+        scanDirectory(path)
         return results
     }
 }

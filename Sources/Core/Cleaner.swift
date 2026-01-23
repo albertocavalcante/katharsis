@@ -1,14 +1,14 @@
 import Foundation
 
 /// Handles safe deletion of AppleDouble files.
-enum Cleaner {
+public enum Cleaner {
     /// Cleans a single file.
     /// - Parameters:
     ///   - path: Path to the file to clean
     ///   - moveToTrash: If true, moves to Trash instead of permanent delete
     /// - Returns: `true` if the file was successfully cleaned
     @discardableResult
-    static func clean(path: String, moveToTrash: Bool = true) -> Bool {
+    public static func clean(path: String, moveToTrash: Bool = true) -> Bool {
         let fileManager = FileManager.default
         let url = URL(fileURLWithPath: path)
 
@@ -32,7 +32,7 @@ enum Cleaner {
     ///   - moveToTrash: If true, moves to Trash instead of permanent delete
     ///   - dryRun: If true, only reports what would be cleaned
     /// - Returns: Number of files cleaned (or would be cleaned in dry run)
-    static func cleanDirectory(at path: String, moveToTrash: Bool = true, dryRun: Bool = false) -> Int {
+    public static func cleanDirectory(at path: String, moveToTrash: Bool = true, dryRun: Bool = false) -> Int {
         let files = AppleDoubleDetector.findAppleDoubleFiles(in: path)
 
         if dryRun {
@@ -58,13 +58,13 @@ enum Cleaner {
     ///   - path: Directory path to clean
     ///   - moveToTrash: If true, moves to Trash instead of permanent delete
     /// - Returns: Number of items cleaned
-    static func cleanMetadata(at path: String, moveToTrash: Bool = true) -> Int {
+    public static func cleanMetadata(at path: String, moveToTrash: Bool = true) -> Int {
         let metadataPatterns = [
             ".DS_Store",
             ".Spotlight-V100",
             ".Trashes",
             ".fseventsd",
-            ".TemporaryItems"
+            ".TemporaryItems",
         ]
 
         let fileManager = FileManager.default

@@ -9,7 +9,7 @@ enum VSCodeConfigurator {
         "**/.AppleDouble": true,
         "**/.Trashes": true,
         "**/.Spotlight-V100": true,
-        "**/.fseventsd": true
+        "**/.fseventsd": true,
     ]
 
     /// Path to VS Code user settings
@@ -41,7 +41,7 @@ enum VSCodeConfigurator {
 
     private static func createNewSettings() -> Bool {
         let settings: [String: Any] = [
-            "files.exclude": excludePatterns
+            "files.exclude": excludePatterns,
         ]
 
         do {
@@ -110,7 +110,8 @@ enum VSCodeConfigurator {
         do {
             let data = try Data(contentsOf: settingsPath)
             guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let filesExclude = settings["files.exclude"] as? [String: Bool] else {
+                  let filesExclude = settings["files.exclude"] as? [String: Bool]
+            else {
                 return false
             }
 

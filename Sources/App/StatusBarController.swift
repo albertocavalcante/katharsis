@@ -1,26 +1,29 @@
 import AppKit
+import KatharsisCore
 import SwiftUI
 import UserNotifications
 
-class StatusBarController {
+class StatusBarController: NSObject {
     private var statusItem: NSStatusItem
     private var volumeWatcher: VolumeWatcher?
     private var monitors: [String: FSEventsMonitor] = [:]
     private var cleanedCount: Int = 0
+    private var fixedReposCount: Int = 0
 
-    /// Check if we can use UserNotifications (requires proper app bundle)
-    private var canUseNotifications: Bool {
-        Bundle.main.bundleIdentifier != nil
-    }
-
-    init() {
+    override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+
+        super.init()
 
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Katharsis")
+            // Enable drag & drop on the status bar button
+            button.window?.registerForDraggedTypes([.fileURL])
+            button.window?.delegate = self
         }
 
         setupMenu()
+        setupDragAndDrop()
         startWatching()
         requestNotificationPermission()
     }
@@ -39,9 +42,34 @@ class StatusBarController {
         statsItem.tag = 100 // Tag for updating later
         menu.addItem(statsItem)
 
+        let repoStatsItem = NSMenuItem(title: "Fixed repos: \(fixedReposCount)", action: nil, keyEquivalent: "")
+        repoStatsItem.isEnabled = false
+        repoStatsItem.tag = 101 // Tag for updating later
+        menu.addItem(repoStatsItem)
+
         menu.addItem(NSMenuItem.separator())
 
-        let cleanItem = NSMenuItem(title: "Clean All Volumes Now", action: #selector(cleanAllVolumes), keyEquivalent: "k")
+        // Git Repository Fix section
+        let fixItem = NSMenuItem(
+            title: "Fix Git Repository...",
+            action: #selector(fixGitRepository),
+            keyEquivalent: "f"
+        )
+        fixItem.target = self
+        menu.addItem(fixItem)
+
+        let scanItem = NSMenuItem(title: "Scan Workspace...", action: #selector(scanWorkspace), keyEquivalent: "F")
+        scanItem.keyEquivalentModifierMask = [.command, .shift]
+        scanItem.target = self
+        menu.addItem(scanItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let cleanItem = NSMenuItem(
+            title: "Clean All Volumes Now",
+            action: #selector(cleanAllVolumes),
+            keyEquivalent: "k"
+        )
         cleanItem.target = self
         menu.addItem(cleanItem)
 
@@ -73,6 +101,39 @@ class StatusBarController {
         menu.addItem(quitItem)
 
         statusItem.menu = menu
+    }
+
+    private func setupDragAndDrop() {
+        // Register the status item button for drag & drop
+        if let button = statusItem.button {
+            let dragView = DragDestinationView(frame: button.bounds) { [weak self] urls in
+                self?.handleDroppedURLs(urls)
+            }
+            dragView.autoresizingMask = [.width, .height]
+            button.addSubview(dragView)
+        }
+    }
+
+    private func handleDroppedURLs(_ urls: [URL]) {
+        for url in urls {
+            let path = url.path
+            if GitVerifier.isGitRepository(at: path) {
+                fixGitRepositoryAtPath(path)
+            } else {
+                // Scan as workspace
+                let results = GitRepoCleaner.scanWorkspace(at: path, maxDepth: 3)
+                if results.isEmpty {
+                    showNotification(
+                        title: "Katharsis",
+                        body: "No corrupted git repos found in \(url.lastPathComponent)"
+                    )
+                } else {
+                    for result in results {
+                        fixGitRepositoryAtPath(result.repoPath)
+                    }
+                }
+            }
+        }
     }
 
     private func startWatching() {
@@ -127,25 +188,20 @@ class StatusBarController {
         cleanedCount += count
         updateStats()
 
-        if UserDefaults.standard.bool(forKey: "showNotifications") && count > 0 {
+        if UserDefaults.standard.bool(forKey: "showNotifications"), count > 0 {
             showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files")
         }
     }
 
     private func updateStats() {
         if let menu = statusItem.menu,
-           let statsItem = menu.item(withTag: 100) {
+           let statsItem = menu.item(withTag: 100)
+        {
             statsItem.title = "Cleaned: \(cleanedCount) files"
         }
     }
 
     private func showNotification(title: String, body: String) {
-        // Fall back to console when running as unbundled executable (swift run)
-        guard canUseNotifications else {
-            print("[Katharsis] \(title): \(body)")
-            return
-        }
-
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -158,21 +214,15 @@ class StatusBarController {
         )
 
         UNUserNotificationCenter.current().add(request) { error in
-            if let error = error {
+            if let error {
                 print("[Katharsis] Notification error: \(error.localizedDescription)")
             }
         }
     }
 
     private func requestNotificationPermission() {
-        // Skip when running as unbundled executable (swift run)
-        guard canUseNotifications else {
-            print("[Katharsis] Notifications unavailable (no bundle identifier)")
-            return
-        }
-
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
-            if let error = error {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, error in
+            if let error {
                 print("[Katharsis] Notification permission error: \(error.localizedDescription)")
             }
         }
@@ -191,7 +241,10 @@ class StatusBarController {
 
     @objc private func configureVSCode() {
         let result = VSCodeConfigurator.configure()
-        showNotification(title: "Katharsis", body: result ? "VS Code configured successfully" : "VS Code configuration failed")
+        showNotification(
+            title: "Katharsis",
+            body: result ? "VS Code configured successfully" : "VS Code configuration failed"
+        )
     }
 
     @objc private func openPreferences() {
@@ -201,5 +254,172 @@ class StatusBarController {
 
     @objc private func quit() {
         NSApp.terminate(nil)
+    }
+
+    // MARK: - Git Repository Fix
+
+    @objc private func fixGitRepository() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select a git repository to fix"
+        panel.prompt = "Fix Repository"
+
+        if panel.runModal() == .OK, let url = panel.url {
+            fixGitRepositoryAtPath(url.path)
+        }
+    }
+
+    @objc private func scanWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select a workspace to scan for corrupted git repositories"
+        panel.prompt = "Scan Workspace"
+
+        if panel.runModal() == .OK, let url = panel.url {
+            scanWorkspaceAtPath(url.path)
+        }
+    }
+
+    private func fixGitRepositoryAtPath(_ path: String) {
+        let repoName = URL(fileURLWithPath: path).lastPathComponent
+
+        // Run in background to avoid blocking UI
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = GitRepoCleaner.fix(
+                repoPath: path,
+                dryRun: false,
+                moveToTrash: UserDefaults.standard.bool(forKey: "moveToTrash")
+            )
+
+            DispatchQueue.main.async {
+                self?.handleFixResult(result, repoName: repoName)
+            }
+        }
+    }
+
+    private func scanWorkspaceAtPath(_ path: String) {
+        let workspaceName = URL(fileURLWithPath: path).lastPathComponent
+
+        // Run in background
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let results = GitRepoCleaner.scanWorkspace(at: path, maxDepth: 5)
+
+            DispatchQueue.main.async {
+                if results.isEmpty {
+                    self?.showNotification(
+                        title: "Katharsis",
+                        body: "No corrupted git repositories found in \(workspaceName)"
+                    )
+                } else {
+                    // Ask user if they want to fix all
+                    self?.promptToFixAll(results: results, workspaceName: workspaceName)
+                }
+            }
+        }
+    }
+
+    private func promptToFixAll(results: [GitRepoCleanResult], workspaceName: String) {
+        let alert = NSAlert()
+        alert.messageText = "Found Corrupted Repositories"
+        alert.informativeText = "Found \(results.count) git repository(ies) with AppleDouble corruption in \(workspaceName).\n\nDo you want to fix all of them?"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Fix All")
+        alert.addButton(withTitle: "Cancel")
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            for result in results {
+                fixGitRepositoryAtPath(result.repoPath)
+            }
+        }
+    }
+
+    private func handleFixResult(_ result: GitRepoCleanResult, repoName: String) {
+        if let error = result.error {
+            showNotification(title: "Katharsis - Error", body: "\(repoName): \(error)")
+            return
+        }
+
+        if result.filesFound.isEmpty {
+            showNotification(title: "Katharsis", body: "\(repoName): No corruption found")
+            return
+        }
+
+        fixedReposCount += 1
+        updateRepoStats()
+
+        let verificationStatus = result.verification?.passed == true ? "verified OK" : "needs manual check"
+        showNotification(
+            title: "Katharsis - Fixed",
+            body: "\(repoName): Cleaned \(result.filesCleaned) file(s), \(verificationStatus)"
+        )
+    }
+
+    private func updateRepoStats() {
+        if let menu = statusItem.menu,
+           let repoStatsItem = menu.item(withTag: 101)
+        {
+            repoStatsItem.title = "Fixed repos: \(fixedReposCount)"
+        }
+    }
+}
+
+// MARK: - NSWindowDelegate for Drag & Drop
+
+extension StatusBarController: NSWindowDelegate {
+    func window(_: NSWindow, shouldDragDocumentWith _: NSEvent, from _: NSPoint, with _: NSPasteboard) -> Bool {
+        true
+    }
+}
+
+// MARK: - Drag Destination View
+
+/// Custom view to handle drag & drop on the status bar button.
+class DragDestinationView: NSView {
+    private let onDrop: ([URL]) -> Void
+
+    init(frame: NSRect, onDrop: @escaping ([URL]) -> Void) {
+        self.onDrop = onDrop
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        // Check if we have file URLs
+        if let types = sender.draggingPasteboard.types, types.contains(.fileURL) {
+            return .copy
+        }
+        return []
+    }
+
+    override func draggingUpdated(_: NSDraggingInfo) -> NSDragOperation {
+        .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] else {
+            return false
+        }
+
+        // Filter for directories only
+        let directoryURLs = urls.filter { url in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+
+        if !directoryURLs.isEmpty {
+            onDrop(directoryURLs)
+            return true
+        }
+
+        return false
     }
 }

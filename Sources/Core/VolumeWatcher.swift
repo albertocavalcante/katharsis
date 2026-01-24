@@ -1,20 +1,34 @@
 import DiskArbitration
 import Foundation
 
-public struct MountedVolume {
+public struct MountedVolume: Equatable, Hashable {
     public let name: String
     public let path: String
     public let fileSystem: String
+    public let uuid: String?
 
-    public init(name: String, path: String, fileSystem: String) {
+    public init(name: String, path: String, fileSystem: String, uuid: String? = nil) {
         self.name = name
         self.path = path
         self.fileSystem = fileSystem
+        self.uuid = uuid
+    }
+
+    public var fileSystemType: String {
+        fileSystem
     }
 
     public var isExFATOrFAT32: Bool {
         let fs = fileSystem.lowercased()
         return fs.contains("exfat") || fs.contains("fat32") || fs.contains("msdos")
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(path)
+    }
+
+    public static func == (lhs: MountedVolume, rhs: MountedVolume) -> Bool {
+        lhs.path == rhs.path
     }
 }
 
@@ -97,11 +111,19 @@ public class VolumeWatcher {
 
         let name = description[kDADiskDescriptionVolumeNameKey as String] as? String ?? "Unknown"
         let fileSystem = description[kDADiskDescriptionVolumeKindKey as String] as? String ?? ""
+        let uuid: String? = {
+            guard let cfuuid = description[kDADiskDescriptionVolumeUUIDKey as String] else {
+                return nil
+            }
+            // swiftlint:disable:next force_cast
+            return CFUUIDCreateString(nil, cfuuid as! CFUUID) as String?
+        }()
 
         return MountedVolume(
             name: name,
             path: volumePath.path,
-            fileSystem: fileSystem
+            fileSystem: fileSystem,
+            uuid: uuid
         )
     }
 
@@ -137,6 +159,10 @@ public class VolumeWatcher {
     }
 
     private func getFileSystemType(forPath path: String) -> String {
+        Self.getFileSystemType(forPath: path)
+    }
+
+    private static func getFileSystemType(forPath path: String) -> String {
         var statInfo = statfs()
         guard statfs(path, &statInfo) == 0 else {
             return ""
@@ -147,5 +173,52 @@ public class VolumeWatcher {
             }
         }
         return fsTypeName
+    }
+
+    /// Returns all currently mounted volumes.
+    public static func getMountedVolumes() -> [MountedVolume] {
+        let volumesPath = "/Volumes"
+        let fileManager = FileManager.default
+
+        guard let volumeNames = try? fileManager.contentsOfDirectory(atPath: volumesPath) else {
+            return []
+        }
+
+        var volumes: [MountedVolume] = []
+
+        for volumeName in volumeNames {
+            let volumePath = "\(volumesPath)/\(volumeName)"
+            var isDirectory: ObjCBool = false
+
+            guard fileManager.fileExists(atPath: volumePath, isDirectory: &isDirectory),
+                  isDirectory.boolValue
+            else {
+                continue
+            }
+
+            let fileSystemType = getFileSystemType(forPath: volumePath)
+            let uuid = getVolumeUUID(forPath: volumePath)
+
+            let volume = MountedVolume(
+                name: volumeName,
+                path: volumePath,
+                fileSystem: fileSystemType,
+                uuid: uuid
+            )
+            volumes.append(volume)
+        }
+
+        return volumes
+    }
+
+    private static func getVolumeUUID(forPath path: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        let keys: [URLResourceKey] = [.volumeUUIDStringKey]
+
+        guard let resourceValues = try? url.resourceValues(forKeys: Set(keys)) else {
+            return nil
+        }
+
+        return resourceValues.volumeUUIDString
     }
 }

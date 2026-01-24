@@ -9,6 +9,15 @@ class StatusBarController: NSObject {
     private var monitors: [String: FSEventsMonitor] = [:]
     private var cleanedCount: Int = 0
     private var fixedReposCount: Int = 0
+    private let volumeSettingsStore = VolumeSettingsStore()
+    private let activityLogStore = ActivityLogStore.shared
+    private let settingsStore = SettingsStore()
+
+    /// Persisted flag to avoid repeatedly prompting for FDA
+    private var hasShownFDAPrompt: Bool {
+        get { UserDefaults.standard.bool(forKey: "hasShownFDAPrompt") }
+        set { UserDefaults.standard.set(newValue, forKey: "hasShownFDAPrompt") }
+    }
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -26,6 +35,11 @@ class StatusBarController: NSObject {
         setupDragAndDrop()
         startWatching()
         requestNotificationPermission()
+
+        // Check FDA status after a short delay (don't prompt immediately on launch)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+            self?.checkAndPromptForFDA()
+        }
     }
 
     private func setupMenu() {
@@ -47,7 +61,25 @@ class StatusBarController: NSObject {
         repoStatsItem.tag = 101 // Tag for updating later
         menu.addItem(repoStatsItem)
 
+        // FDA Status
+        let fdaStatusItem = NSMenuItem(title: fdaStatusText(), action: nil, keyEquivalent: "")
+        fdaStatusItem.isEnabled = false
+        fdaStatusItem.tag = 102 // Tag for updating
+        menu.addItem(fdaStatusItem)
+
         menu.addItem(NSMenuItem.separator())
+
+        // Grant FDA if needed
+        if PermissionChecker.fullDiskAccessStatus() != .granted {
+            let grantFDAItem = NSMenuItem(
+                title: "Grant Full Disk Access...",
+                action: #selector(openFDASettings),
+                keyEquivalent: ""
+            )
+            grantFDAItem.target = self
+            menu.addItem(grantFDAItem)
+            menu.addItem(NSMenuItem.separator())
+        }
 
         // Git Repository Fix section
         let fixItem = NSMenuItem(
@@ -154,14 +186,30 @@ class StatusBarController: NSObject {
         print("[Katharsis] Watching volume: \(volume.name) at \(volume.path)")
 
         let monitor = FSEventsMonitor(path: volume.path) { [weak self] path in
-            self?.handleFileCreated(path)
+            self?.handleFileCreated(path, volumeName: volume.name)
         }
         monitor.start()
         monitors[volume.path] = monitor
 
-        // Clean on mount if enabled
-        if UserDefaults.standard.bool(forKey: "cleanOnMount") {
-            cleanVolume(at: volume.path)
+        // Check per-volume behavior
+        let volumeUUID = volume.uuid ?? volume.path
+        let behavior = volumeSettingsStore.behavior(for: volumeUUID, volumeName: volume.name)
+
+        switch behavior {
+        case .automatic:
+            // Clean immediately
+            cleanVolume(volume)
+        case .ask:
+            // Show notification asking if user wants to clean
+            showCleanPromptNotification(for: volume)
+        case .manual:
+            // Do nothing, user will trigger manually
+            if settingsStore.showNotifications {
+                showNotification(title: "Katharsis", body: "\(volume.name) mounted (manual clean mode)")
+            }
+        case .ignore:
+            // Do nothing
+            break
         }
     }
 
@@ -171,26 +219,93 @@ class StatusBarController: NSObject {
         monitors.removeValue(forKey: volume.path)
     }
 
-    private func handleFileCreated(_ path: String) {
+    private func handleFileCreated(_ path: String, volumeName: String) {
         let url = URL(fileURLWithPath: path)
         let filename = url.lastPathComponent
 
         guard filename.hasPrefix("._") else { return }
         guard AppleDoubleDetector.isAppleDouble(at: path) else { return }
 
-        Cleaner.clean(path: path, moveToTrash: UserDefaults.standard.bool(forKey: "moveToTrash"))
-        cleanedCount += 1
-        updateStats()
+        let result = Cleaner.cleanWithResult(path: path, moveToTrash: settingsStore.moveToTrash)
+        if result.success {
+            cleanedCount += 1
+            updateStats()
+
+            // Log to activity store
+            if settingsStore.logDetailedActivity {
+                let deletedFile = DeletedFile(
+                    originalPath: result.originalPath,
+                    trashPath: result.trashPath,
+                    fileType: .appleDouble,
+                    sizeBytes: result.sizeBytes
+                )
+                let event = CleaningEvent(
+                    volumeName: volumeName,
+                    volumePath: url.deletingLastPathComponent().path,
+                    filesDeleted: [deletedFile],
+                    wasAutomatic: true
+                )
+                activityLogStore.logEvent(event)
+            }
+        }
     }
 
-    private func cleanVolume(at path: String) {
-        let count = Cleaner.cleanDirectory(at: path, moveToTrash: UserDefaults.standard.bool(forKey: "moveToTrash"))
+    private func cleanVolume(_ volume: MountedVolume) {
+        cleanVolumeAtPath(volume.path, volumeName: volume.name, volumeUUID: volume.uuid)
+    }
+
+    private func cleanVolumeAtPath(_ path: String, volumeName: String, volumeUUID: String?) {
+        let results = Cleaner.cleanDirectoryWithResults(at: path, moveToTrash: settingsStore.moveToTrash)
+        let successfulResults = results.filter(\.success)
+        let count = successfulResults.count
+
         cleanedCount += count
         updateStats()
 
-        if UserDefaults.standard.bool(forKey: "showNotifications"), count > 0 {
-            showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files")
+        // Record in volume settings
+        if let uuid = volumeUUID {
+            volumeSettingsStore.recordCleaning(for: uuid, volumeName: volumeName, filesCleaned: count)
         }
+
+        // Log to activity store
+        if settingsStore.logDetailedActivity, !successfulResults.isEmpty {
+            let deletedFiles = successfulResults.map { result in
+                DeletedFile(
+                    originalPath: result.originalPath,
+                    trashPath: result.trashPath,
+                    fileType: .appleDouble,
+                    sizeBytes: result.sizeBytes
+                )
+            }
+            let event = CleaningEvent(
+                volumeName: volumeName,
+                volumePath: path,
+                filesDeleted: deletedFiles,
+                wasAutomatic: true
+            )
+            activityLogStore.logEvent(event)
+        }
+
+        if settingsStore.showNotifications, count > 0 {
+            showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files from \(volumeName)")
+        }
+    }
+
+    private func showCleanPromptNotification(for volume: MountedVolume) {
+        let content = UNMutableNotificationContent()
+        content.title = "Katharsis"
+        content.body = "\(volume.name) mounted. Clean metadata files?"
+        content.sound = .default
+        content.categoryIdentifier = "CLEAN_PROMPT"
+        content.userInfo = ["volumePath": volume.path, "volumeName": volume.name, "volumeUUID": volume.uuid ?? ""]
+
+        let request = UNNotificationRequest(
+            identifier: "clean-prompt-\(volume.path)",
+            content: content,
+            trigger: nil
+        )
+
+        UNUserNotificationCenter.current().add(request)
     }
 
     private func updateStats() {
@@ -229,8 +344,9 @@ class StatusBarController: NSObject {
     }
 
     @objc private func cleanAllVolumes() {
-        for path in monitors.keys {
-            cleanVolume(at: path)
+        let volumes = VolumeWatcher.getMountedVolumes().filter(\.isExFATOrFAT32)
+        for volume in volumes where monitors.keys.contains(volume.path) {
+            cleanVolume(volume)
         }
     }
 
@@ -245,6 +361,60 @@ class StatusBarController: NSObject {
             title: "Katharsis",
             body: result ? "VS Code configured successfully" : "VS Code configuration failed"
         )
+    }
+
+    // MARK: - Full Disk Access
+
+    private func fdaStatusText() -> String {
+        let status = PermissionChecker.fullDiskAccessStatus()
+        switch status {
+        case .granted:
+            return "Full Disk Access: ✓"
+        case .denied:
+            return "Full Disk Access: ✗ (Limited)"
+        case .unknown:
+            return "Full Disk Access: ?"
+        }
+    }
+
+    @objc private func openFDASettings() {
+        PermissionChecker.openFullDiskAccessSettings()
+        // Clear cache so next check reflects any changes
+        PermissionChecker.clearCache()
+    }
+
+    private func checkAndPromptForFDA() {
+        guard !hasShownFDAPrompt else { return }
+
+        let status = PermissionChecker.fullDiskAccessStatus()
+        if status != .granted {
+            hasShownFDAPrompt = true
+            showFDANotification()
+        }
+    }
+
+    private func showFDANotification() {
+        let content = UNMutableNotificationContent()
+        content.title = "Katharsis - Permission Needed"
+        content.body = "Grant Full Disk Access to clean all metadata files. Click to open Settings."
+        content.sound = .default
+        content.categoryIdentifier = "FDA_PROMPT"
+
+        let request = UNNotificationRequest(
+            identifier: "fda-prompt",
+            content: content,
+            trigger: nil
+        )
+
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    private func updateFDAStatus() {
+        if let menu = statusItem.menu,
+           let fdaItem = menu.item(withTag: 102)
+        {
+            fdaItem.title = fdaStatusText()
+        }
     }
 
     @objc private func openPreferences() {
@@ -286,13 +456,14 @@ class StatusBarController: NSObject {
 
     private func fixGitRepositoryAtPath(_ path: String) {
         let repoName = URL(fileURLWithPath: path).lastPathComponent
+        let moveToTrash = settingsStore.moveToTrash
 
         // Run in background to avoid blocking UI
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = GitRepoCleaner.fix(
                 repoPath: path,
                 dryRun: false,
-                moveToTrash: UserDefaults.standard.bool(forKey: "moveToTrash")
+                moveToTrash: moveToTrash
             )
 
             DispatchQueue.main.async {

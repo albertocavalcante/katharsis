@@ -13,6 +13,17 @@ class StatusBarController: NSObject {
     private let activityLogStore = ActivityLogStore.shared
     private let settingsStore = SettingsStore()
 
+    /// Cached FDA status to avoid blocking main thread
+    private var cachedFDAStatus: PermissionChecker.Status?
+
+    /// Settings window (for unbundled execution)
+    private var settingsWindow: NSWindow?
+
+    /// Whether the app is running as a bundled .app (required for notifications)
+    private var isBundledApp: Bool {
+        Bundle.main.bundleIdentifier != nil
+    }
+
     /// Persisted flag to avoid repeatedly prompting for FDA
     private var hasShownFDAPrompt: Bool {
         get { UserDefaults.standard.bool(forKey: "hasShownFDAPrompt") }
@@ -36,7 +47,10 @@ class StatusBarController: NSObject {
         startWatching()
         requestNotificationPermission()
 
-        // Check FDA status after a short delay (don't prompt immediately on launch)
+        // Check FDA status async to avoid blocking main thread
+        refreshFDAStatusAsync()
+
+        // Prompt for FDA after a delay if needed
         DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
             self?.checkAndPromptForFDA()
         }
@@ -61,25 +75,29 @@ class StatusBarController: NSObject {
         repoStatsItem.tag = 101 // Tag for updating later
         menu.addItem(repoStatsItem)
 
-        // FDA Status
-        let fdaStatusItem = NSMenuItem(title: fdaStatusText(), action: nil, keyEquivalent: "")
+        // FDA Status (will be updated async)
+        let fdaStatusItem = NSMenuItem(title: "Full Disk Access: ...", action: nil, keyEquivalent: "")
         fdaStatusItem.isEnabled = false
         fdaStatusItem.tag = 102 // Tag for updating
         menu.addItem(fdaStatusItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        // Grant FDA if needed
-        if PermissionChecker.fullDiskAccessStatus() != .granted {
-            let grantFDAItem = NSMenuItem(
-                title: "Grant Full Disk Access...",
-                action: #selector(openFDASettings),
-                keyEquivalent: ""
-            )
-            grantFDAItem.target = self
-            menu.addItem(grantFDAItem)
-            menu.addItem(NSMenuItem.separator())
-        }
+        // Grant FDA menu item (always add, will be hidden if not needed after async check)
+        let grantFDAItem = NSMenuItem(
+            title: "Grant Full Disk Access...",
+            action: #selector(openFDASettings),
+            keyEquivalent: ""
+        )
+        grantFDAItem.target = self
+        grantFDAItem.tag = 103 // Tag for showing/hiding
+        grantFDAItem.isHidden = true // Hidden until we know FDA status
+        menu.addItem(grantFDAItem)
+
+        let fdaSeparator = NSMenuItem.separator()
+        fdaSeparator.tag = 104
+        fdaSeparator.isHidden = true
+        menu.addItem(fdaSeparator)
 
         // Git Repository Fix section
         let fixItem = NSMenuItem(
@@ -197,8 +215,10 @@ class StatusBarController: NSObject {
 
         switch behavior {
         case .automatic:
-            // Clean immediately
-            cleanVolume(volume)
+            // Clean on background thread to avoid blocking UI
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.cleanVolume(volume)
+            }
         case .ask:
             // Show notification asking if user wants to clean
             showCleanPromptNotification(for: volume)
@@ -255,43 +275,60 @@ class StatusBarController: NSObject {
     }
 
     private func cleanVolumeAtPath(_ path: String, volumeName: String, volumeUUID: String?) {
-        let results = Cleaner.cleanDirectoryWithResults(at: path, moveToTrash: settingsStore.moveToTrash)
+        // This may be called from a background thread
+        let moveToTrash = settingsStore.moveToTrash
+        let logDetailedActivity = settingsStore.logDetailedActivity
+        let showNotifications = settingsStore.showNotifications
+
+        let results = Cleaner.cleanDirectoryWithResults(at: path, moveToTrash: moveToTrash)
         let successfulResults = results.filter(\.success)
         let count = successfulResults.count
 
-        cleanedCount += count
-        updateStats()
+        // Update UI on main thread
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
 
-        // Record in volume settings
-        if let uuid = volumeUUID {
-            volumeSettingsStore.recordCleaning(for: uuid, volumeName: volumeName, filesCleaned: count)
-        }
+            cleanedCount += count
+            updateStats()
 
-        // Log to activity store
-        if settingsStore.logDetailedActivity, !successfulResults.isEmpty {
-            let deletedFiles = successfulResults.map { result in
-                DeletedFile(
-                    originalPath: result.originalPath,
-                    trashPath: result.trashPath,
-                    fileType: .appleDouble,
-                    sizeBytes: result.sizeBytes
-                )
+            // Record in volume settings
+            if let uuid = volumeUUID {
+                volumeSettingsStore.recordCleaning(for: uuid, volumeName: volumeName, filesCleaned: count)
             }
-            let event = CleaningEvent(
-                volumeName: volumeName,
-                volumePath: path,
-                filesDeleted: deletedFiles,
-                wasAutomatic: true
-            )
-            activityLogStore.logEvent(event)
-        }
 
-        if settingsStore.showNotifications, count > 0 {
-            showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files from \(volumeName)")
+            // Log to activity store
+            if logDetailedActivity, !successfulResults.isEmpty {
+                let deletedFiles = successfulResults.map { result in
+                    DeletedFile(
+                        originalPath: result.originalPath,
+                        trashPath: result.trashPath,
+                        fileType: .appleDouble,
+                        sizeBytes: result.sizeBytes
+                    )
+                }
+                let event = CleaningEvent(
+                    volumeName: volumeName,
+                    volumePath: path,
+                    filesDeleted: deletedFiles,
+                    wasAutomatic: true
+                )
+                activityLogStore.logEvent(event)
+            }
+
+            if showNotifications, count > 0 {
+                showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files from \(volumeName)")
+            }
         }
     }
 
     private func showCleanPromptNotification(for volume: MountedVolume) {
+        guard isBundledApp else {
+            print(
+                "[Katharsis] \(volume.name) mounted. Clean metadata files? (Run as bundled app for interactive prompts)"
+            )
+            return
+        }
+
         let content = UNMutableNotificationContent()
         content.title = "Katharsis"
         content.body = "\(volume.name) mounted. Clean metadata files?"
@@ -317,6 +354,11 @@ class StatusBarController: NSObject {
     }
 
     private func showNotification(title: String, body: String) {
+        guard isBundledApp else {
+            print("[Katharsis] \(title): \(body)")
+            return
+        }
+
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -336,6 +378,8 @@ class StatusBarController: NSObject {
     }
 
     private func requestNotificationPermission() {
+        guard isBundledApp else { return }
+
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, error in
             if let error {
                 print("[Katharsis] Notification permission error: \(error.localizedDescription)")
@@ -345,8 +389,11 @@ class StatusBarController: NSObject {
 
     @objc private func cleanAllVolumes() {
         let volumes = VolumeWatcher.getMountedVolumes().filter(\.isExFATOrFAT32)
-        for volume in volumes where monitors.keys.contains(volume.path) {
-            cleanVolume(volume)
+        let watchedPaths = monitors.keys
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for volume in volumes where watchedPaths.contains(volume.path) {
+                self?.cleanVolume(volume)
+            }
         }
     }
 
@@ -366,7 +413,9 @@ class StatusBarController: NSObject {
     // MARK: - Full Disk Access
 
     private func fdaStatusText() -> String {
-        let status = PermissionChecker.fullDiskAccessStatus()
+        guard let status = cachedFDAStatus else {
+            return "Full Disk Access: ..."
+        }
         switch status {
         case .granted:
             return "Full Disk Access: ✓"
@@ -377,23 +426,57 @@ class StatusBarController: NSObject {
         }
     }
 
+    /// Refreshes FDA status asynchronously and updates the menu
+    private func refreshFDAStatusAsync() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let status = PermissionChecker.fullDiskAccessStatus()
+            DispatchQueue.main.async {
+                self?.cachedFDAStatus = status
+                self?.updateFDAStatusInMenu()
+            }
+        }
+    }
+
     @objc private func openFDASettings() {
         PermissionChecker.openFullDiskAccessSettings()
-        // Clear cache so next check reflects any changes
+        // Clear cache and refresh after a delay (give user time to grant access)
         PermissionChecker.clearCache()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.refreshFDAStatusAsync()
+        }
     }
 
     private func checkAndPromptForFDA() {
         guard !hasShownFDAPrompt else { return }
 
-        let status = PermissionChecker.fullDiskAccessStatus()
-        if status != .granted {
-            hasShownFDAPrompt = true
-            showFDANotification()
+        // Use cached status if available, otherwise check async
+        if let status = cachedFDAStatus {
+            if status != .granted {
+                hasShownFDAPrompt = true
+                showFDANotification()
+            }
+        } else {
+            // Check async and then prompt if needed
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let status = PermissionChecker.fullDiskAccessStatus()
+                DispatchQueue.main.async {
+                    self?.cachedFDAStatus = status
+                    self?.updateFDAStatusInMenu()
+                    if status != .granted, !(self?.hasShownFDAPrompt ?? true) {
+                        self?.hasShownFDAPrompt = true
+                        self?.showFDANotification()
+                    }
+                }
+            }
         }
     }
 
     private func showFDANotification() {
+        guard isBundledApp else {
+            print("[Katharsis] Permission Needed: Grant Full Disk Access to clean all metadata files.")
+            return
+        }
+
         let content = UNMutableNotificationContent()
         content.title = "Katharsis - Permission Needed"
         content.body = "Grant Full Disk Access to clean all metadata files. Click to open Settings."
@@ -409,16 +492,44 @@ class StatusBarController: NSObject {
         UNUserNotificationCenter.current().add(request)
     }
 
-    private func updateFDAStatus() {
-        if let menu = statusItem.menu,
-           let fdaItem = menu.item(withTag: 102)
-        {
+    private func updateFDAStatusInMenu() {
+        guard let menu = statusItem.menu else { return }
+
+        // Update status text
+        if let fdaItem = menu.item(withTag: 102) {
             fdaItem.title = fdaStatusText()
+        }
+
+        // Show/hide grant FDA button based on status
+        let needsFDA = cachedFDAStatus != .granted
+        if let grantItem = menu.item(withTag: 103) {
+            grantItem.isHidden = !needsFDA
+        }
+        if let separator = menu.item(withTag: 104) {
+            separator.isHidden = !needsFDA
         }
     }
 
     @objc private func openPreferences() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        // Reuse existing window if visible
+        if let window = settingsWindow, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        // Create settings window manually (works for both bundled and unbundled)
+        let settingsView = SettingsView()
+        let hostingController = NSHostingController(rootView: settingsView)
+
+        let window = NSWindow(contentViewController: hostingController)
+        window.title = "Katharsis Settings"
+        window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+        window.setContentSize(NSSize(width: 700, height: 500))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+
+        settingsWindow = window
         NSApp.activate(ignoringOtherApps: true)
     }
 

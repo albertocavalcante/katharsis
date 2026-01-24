@@ -1,3 +1,5 @@
+load("@rules_apple//apple:macos.bzl", "macos_application")
+load("@rules_apple//apple:versioning.bzl", "apple_bundle_version")
 load("@rules_swift//swift:swift.bzl", "swift_binary", "swift_library")
 
 # NOTE: Bazel build requires full Xcode installation (not just Command Line Tools)
@@ -7,6 +9,7 @@ load("@rules_swift//swift:swift.bzl", "swift_binary", "swift_library")
 # To switch to full Xcode:
 #   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 
+# Core library with all Katharsis code
 swift_library(
     name = "katharsis_lib",
     srcs = glob(["Sources/**/*.swift"]),
@@ -14,8 +17,28 @@ swift_library(
     visibility = ["//visibility:public"],
 )
 
+# Standalone binary (for CLI usage, limited features)
 swift_binary(
     name = "katharsis",
     deps = [":katharsis_lib"],
     visibility = ["//visibility:public"],
+)
+
+# macOS Application Bundle (full features: notifications, settings, etc.)
+macos_application(
+    name = "Katharsis",
+    bundle_id = "com.obra.katharsis",
+    bundle_name = "Katharsis",
+    infoplists = ["Resources/Info.plist"],
+    minimum_os_version = "13.0",
+    version = ":KatharsisVersion",
+    deps = [":katharsis_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# Version info for the app bundle
+apple_bundle_version(
+    name = "KatharsisVersion",
+    build_version = "1",
+    short_version_string = "1.0.0",
 )

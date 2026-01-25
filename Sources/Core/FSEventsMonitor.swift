@@ -3,7 +3,7 @@ import Foundation
 import os
 
 /// Configuration for FSEventsMonitor with preset configurations for different use cases.
-public struct FSEventsMonitorConfiguration {
+public struct FSEventsMonitorConfiguration: Sendable {
     /// Latency passed to FSEvents (how long FSEvents waits before delivering events)
     public let fsEventsLatency: TimeInterval
 
@@ -34,10 +34,10 @@ public struct FSEventsMonitorConfiguration {
     )
 }
 
-public class FSEventsMonitor {
+public class FSEventsMonitor: @unchecked Sendable {
     private let path: String
     private let configuration: FSEventsMonitorConfiguration
-    private let callback: ([String]) -> Void
+    private let callback: @Sendable ([String]) -> Void
     private var stream: FSEventStreamRef?
 
     /// Queue for coalescing events
@@ -55,7 +55,7 @@ public class FSEventsMonitor {
     public init(
         path: String,
         configuration: FSEventsMonitorConfiguration = .default,
-        callback: @escaping ([String]) -> Void
+        callback: @escaping @Sendable ([String]) -> Void
     ) {
         self.path = path
         self.configuration = configuration

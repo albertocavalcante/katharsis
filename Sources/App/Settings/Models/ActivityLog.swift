@@ -77,6 +77,7 @@ struct CleaningEvent: Identifiable, Codable, Equatable {
 }
 
 /// Manages the activity log for cleaning events.
+@MainActor
 final class ActivityLogStore: ObservableObject {
     @Published var events: [CleaningEvent] = []
 
@@ -106,7 +107,9 @@ final class ActivityLogStore: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.flushPendingSave()
+            Task { @MainActor in
+                self?.flushPendingSave()
+            }
         }
     }
 

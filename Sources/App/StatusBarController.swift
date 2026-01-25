@@ -3,6 +3,7 @@ import KatharsisCore
 import SwiftUI
 import UserNotifications
 
+@MainActor
 class StatusBarController: NSObject {
     private var statusItem: NSStatusItem
     private var volumeWatcher: VolumeWatcher?
@@ -189,10 +190,14 @@ class StatusBarController: NSObject {
     private func startWatching() {
         volumeWatcher = VolumeWatcher(
             onMount: { [weak self] volume in
-                self?.handleVolumeMount(volume)
+                Task { @MainActor in
+                    self?.handleVolumeMount(volume)
+                }
             },
             onUnmount: { [weak self] volume in
-                self?.handleVolumeUnmount(volume)
+                Task { @MainActor in
+                    self?.handleVolumeUnmount(volume)
+                }
             }
         )
         volumeWatcher?.startWatching()
@@ -204,8 +209,10 @@ class StatusBarController: NSObject {
         Log.app.info("Watching volume: \(volume.name) at \(volume.path)")
 
         let monitor = FSEventsMonitor(path: volume.path, configuration: .default) { [weak self] paths in
-            for path in paths {
-                self?.handleFileCreated(path, volumeName: volume.name)
+            Task { @MainActor in
+                for path in paths {
+                    self?.handleFileCreated(path, volumeName: volume.name)
+                }
             }
         }
         monitor.start()
@@ -218,8 +225,9 @@ class StatusBarController: NSObject {
         switch behavior {
         case .automatic:
             // Clean on background thread to avoid blocking UI
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.cleanVolume(volume)
+            let volumeCopy = volume
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.cleanVolume(volumeCopy)
             }
         case .ask:
             // Show notification asking if user wants to clean
@@ -389,10 +397,10 @@ class StatusBarController: NSObject {
 
     @objc private func cleanAllVolumes() {
         let volumes = VolumeWatcher.getMountedVolumes().filter(\.isExFATOrFAT32)
-        let watchedPaths = monitors.keys
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let watchedPaths = Set(monitors.keys)
+        Task.detached(priority: .userInitiated) { [weak self] in
             for volume in volumes where watchedPaths.contains(volume.path) {
-                self?.cleanVolume(volume)
+                await self?.cleanVolume(volume)
             }
         }
     }
@@ -660,6 +668,7 @@ extension StatusBarController: NSWindowDelegate {
 // MARK: - Drag Destination View
 
 /// Custom view to handle drag & drop on the status bar button.
+@MainActor
 class DragDestinationView: NSView {
     private let onDrop: ([URL]) -> Void
 

@@ -1,7 +1,7 @@
 import DiskArbitration
 import Foundation
 
-public struct MountedVolume: Equatable, Hashable {
+public struct MountedVolume: Equatable, Hashable, Sendable {
     public let name: String
     public let path: String
     public let fileSystem: String
@@ -32,12 +32,15 @@ public struct MountedVolume: Equatable, Hashable {
     }
 }
 
-public class VolumeWatcher {
+public class VolumeWatcher: @unchecked Sendable {
     private var session: DASession?
-    private let onMount: (MountedVolume) -> Void
-    private let onUnmount: (MountedVolume) -> Void
+    private let onMount: @Sendable (MountedVolume) -> Void
+    private let onUnmount: @Sendable (MountedVolume) -> Void
 
-    public init(onMount: @escaping (MountedVolume) -> Void, onUnmount: @escaping (MountedVolume) -> Void) {
+    public init(
+        onMount: @escaping @Sendable (MountedVolume) -> Void,
+        onUnmount: @escaping @Sendable (MountedVolume) -> Void
+    ) {
         self.onMount = onMount
         self.onUnmount = onUnmount
     }

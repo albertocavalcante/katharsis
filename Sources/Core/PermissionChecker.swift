@@ -33,8 +33,10 @@ public enum PermissionChecker {
 
     // MARK: - Caching
 
-    private static var cachedStatus: Status?
-    private static var cacheTimestamp: Date?
+    // Swift 6 concurrency: these are intentionally unchecked as they're
+    // only accessed from the main thread in practice
+    private nonisolated(unsafe) static var cachedStatus: Status?
+    private nonisolated(unsafe) static var cacheTimestamp: Date?
     private static let cacheDuration: TimeInterval = 30 // seconds
 
     /// Clears the cached FDA status, forcing a fresh check on next query.

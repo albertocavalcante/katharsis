@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
@@ -12,7 +12,6 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
-        .package(url: "https://github.com/apple/swift-testing", from: "0.12.0"),
     ],
     targets: [
         // Core library (testable)
@@ -36,12 +35,11 @@ let package = Package(
                 .linkedFramework("DiskArbitration"),
             ]
         ),
-        // Test target
+        // Test target (swift-testing is built into Swift 6)
         .testTarget(
             name: "KatharsisTests",
             dependencies: [
                 "KatharsisCore",
-                .product(name: "Testing", package: "swift-testing"),
             ],
             path: "Tests"
         ),

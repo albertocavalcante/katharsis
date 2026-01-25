@@ -47,10 +47,10 @@ public enum Cleaner {
             } else {
                 try fileManager.removeItem(at: url)
             }
-            print("[Katharsis] Cleaned: \(url.lastPathComponent)")
+            Log.core.debug("Cleaned: \(url.lastPathComponent)")
             return CleanResult(originalPath: path, trashPath: trashPath, success: true, sizeBytes: sizeBytes)
         } catch {
-            print("[Katharsis] Failed to clean \(path): \(error.localizedDescription)")
+            Log.core.error("Failed to clean \(path): \(error.localizedDescription)")
             return CleanResult(originalPath: path, trashPath: nil, success: false, sizeBytes: 0)
         }
     }
@@ -66,7 +66,7 @@ public enum Cleaner {
 
         if dryRun {
             for file in files {
-                print("[Katharsis] Would clean: \(file)")
+                Log.core.info("Would clean: \(file)")
             }
             return files.count
         }
@@ -120,10 +120,10 @@ public enum Cleaner {
                     } else {
                         try fileManager.removeItem(at: url)
                     }
-                    print("[Katharsis] Cleaned metadata: \(pattern)")
+                    Log.core.debug("Cleaned metadata: \(pattern)")
                     cleaned += 1
                 } catch {
-                    print("[Katharsis] Failed to clean \(pattern): \(error.localizedDescription)")
+                    Log.core.error("Failed to clean \(pattern): \(error.localizedDescription)")
                 }
             }
         }

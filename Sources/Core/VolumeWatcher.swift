@@ -44,7 +44,7 @@ public class VolumeWatcher {
 
     public func startWatching() {
         guard let session = DASessionCreate(kCFAllocatorDefault) else {
-            print("[Katharsis] Failed to create DiskArbitration session")
+            Log.monitor.error("Failed to create DiskArbitration session")
             return
         }
         self.session = session

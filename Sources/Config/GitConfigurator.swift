@@ -1,4 +1,5 @@
 import Foundation
+import KatharsisCore
 
 /// Configures Git to handle exFAT filesystems properly.
 enum GitConfigurator {
@@ -45,32 +46,16 @@ enum GitConfigurator {
         do {
             // Write gitconfig-exfat
             try exfatGitconfig.write(to: gitconfigPath, atomically: true, encoding: .utf8)
-            print("[Katharsis] Created: \(gitconfigPath.path)")
+            Log.config.debug("Created: \(gitconfigPath.path)")
 
             // Write gitignore-exfat
             try exfatGitignore.write(to: gitignorePath, atomically: true, encoding: .utf8)
-            print("[Katharsis] Created: \(gitignorePath.path)")
+            Log.config.debug("Created: \(gitignorePath.path)")
 
-            // Print instructions for the user
-            print("""
-
-            [Katharsis] Git configuration created!
-
-            To use these settings, add to your ~/.gitconfig:
-
-                [include]
-                    path = ~/.gitconfig-exfat
-
-            Or for specific paths only (recommended):
-
-                [includeIf "gitdir:/Volumes/*/"]
-                    path = ~/.gitconfig-exfat
-
-            """)
-
+            Log.config.info("Git configuration created successfully")
             return true
         } catch {
-            print("[Katharsis] Failed to configure Git: \(error.localizedDescription)")
+            Log.config.error("Failed to configure Git: \(error.localizedDescription)")
             return false
         }
     }

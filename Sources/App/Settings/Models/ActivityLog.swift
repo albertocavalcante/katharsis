@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import KatharsisCore
 
 /// Represents a single file that was deleted during cleaning.
 struct DeletedFile: Identifiable, Codable, Equatable {
@@ -81,10 +83,31 @@ final class ActivityLogStore: ObservableObject {
     private let storageKey = "activityLog"
     private let maxEvents = 1000 // Limit stored events
 
+    /// Debounce interval for batching saves
+    private let saveDebounceInterval: TimeInterval = 2.0
+
+    /// Serial queue for save operations
+    private let saveQueue = DispatchQueue(label: "com.katharsis.activitylog.save")
+
+    /// Pending save work item (for debouncing)
+    private var saveWorkItem: DispatchWorkItem?
+
     static let shared = ActivityLogStore()
 
     private init() {
         load()
+        setupTerminationHandler()
+    }
+
+    /// Registers for app termination to flush pending saves
+    private func setupTerminationHandler() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.flushPendingSave()
+        }
     }
 
     func load() {
@@ -97,20 +120,64 @@ final class ActivityLogStore: ObservableObject {
         self.events = events
     }
 
+    /// Schedules a debounced save operation.
+    /// Multiple calls within the debounce window will be coalesced into a single save.
+    /// - Important: Must be called from the main thread.
     func save() {
-        // Trim to max events
-        let eventsToSave = Array(events.prefix(maxEvents))
-        guard let data = try? JSONEncoder().encode(eventsToSave) else { return }
+        dispatchPrecondition(condition: .onQueue(.main))
+        scheduleDebouncedSave()
+    }
+
+    /// Internal: schedules a debounced save
+    /// - Precondition: Must be called from the main thread (accesses @Published events)
+    private func scheduleDebouncedSave() {
+        saveWorkItem?.cancel()
+
+        // Capture events snapshot on main thread to avoid data race
+        // This method must be called from main thread since events is @Published
+        let eventsSnapshot = Array(events.prefix(maxEvents))
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performSave(events: eventsSnapshot)
+        }
+        saveWorkItem = workItem
+
+        saveQueue.asyncAfter(deadline: .now() + saveDebounceInterval, execute: workItem)
+    }
+
+    /// Internal: performs the actual save to UserDefaults
+    private func performSave(events: [CleaningEvent]) {
+        guard let data = try? JSONEncoder().encode(events) else { return }
         UserDefaults.standard.set(data, forKey: storageKey)
     }
 
+    /// Immediately flushes any pending save operation.
+    /// Call this before app termination or when immediate persistence is required.
+    /// - Important: Must be called from the main thread.
+    func flushPendingSave() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        // Capture and save synchronously on current thread (main thread)
+        let eventsSnapshot = Array(events.prefix(maxEvents))
+        performSave(events: eventsSnapshot)
+    }
+
+    /// Logs a cleaning event to the activity log.
+    /// - Important: Must be called from the main thread.
     func logEvent(_ event: CleaningEvent) {
+        dispatchPrecondition(condition: .onQueue(.main))
         events.insert(event, at: 0)
         save()
     }
 
+    /// Attempts to restore files from a cleaning event.
+    /// - Returns: Number of files successfully restored.
+    /// - Important: Must be called from the main thread.
     func undoEvent(_ event: CleaningEvent) -> Int {
+        dispatchPrecondition(condition: .onQueue(.main))
         var restoredCount = 0
+        var restoredFileIds: Set<UUID> = []
 
         for file in event.filesDeleted where file.canUndo {
             if let trashPath = file.trashPath {
@@ -120,15 +187,16 @@ final class ActivityLogStore: ObservableObject {
                         toPath: file.originalPath
                     )
                     restoredCount += 1
+                    restoredFileIds.insert(file.id)
                 } catch {
-                    print("[Katharsis] Failed to restore \(file.fileName): \(error.localizedDescription)")
+                    Log.app.error("Failed to restore \(file.fileName): \(error.localizedDescription)")
                 }
             }
         }
 
-        // Update the event to reflect restored files
+        // Update the event to remove restored files (keep files that weren't restored)
         if let index = events.firstIndex(where: { $0.id == event.id }) {
-            events[index].filesDeleted = events[index].filesDeleted.filter { !$0.canUndo }
+            events[index].filesDeleted = events[index].filesDeleted.filter { !restoredFileIds.contains($0.id) }
             if events[index].filesDeleted.isEmpty {
                 events.remove(at: index)
             }
@@ -138,9 +206,13 @@ final class ActivityLogStore: ObservableObject {
         return restoredCount
     }
 
+    /// Removes all events from the activity log.
+    /// - Important: Must be called from the main thread.
     func clearAllEvents() {
+        dispatchPrecondition(condition: .onQueue(.main))
         events.removeAll()
-        save()
+        // Immediate save for destructive operations
+        flushPendingSave()
     }
 
     /// Total space saved across all events.

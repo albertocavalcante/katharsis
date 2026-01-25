@@ -1,4 +1,5 @@
 import Foundation
+import KatharsisCore
 
 /// Configures VS Code to hide AppleDouble and macOS metadata files.
 enum VSCodeConfigurator {
@@ -31,8 +32,7 @@ enum VSCodeConfigurator {
 
         // Check if VS Code settings exist
         guard fileManager.fileExists(atPath: settingsPath.path) else {
-            print("[Katharsis] VS Code settings not found at: \(settingsPath.path)")
-            print("[Katharsis] Is VS Code installed?")
+            Log.config.debug("VS Code settings not found at: \(settingsPath.path)")
             return createNewSettings()
         }
 
@@ -52,10 +52,10 @@ enum VSCodeConfigurator {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
             try data.write(to: settingsPath)
-            print("[Katharsis] Created VS Code settings with file exclusions")
+            Log.config.info("Created VS Code settings with file exclusions")
             return true
         } catch {
-            print("[Katharsis] Failed to create VS Code settings: \(error.localizedDescription)")
+            Log.config.error("Failed to create VS Code settings: \(error.localizedDescription)")
             return false
         }
     }
@@ -66,7 +66,7 @@ enum VSCodeConfigurator {
 
             // Parse existing settings
             guard var settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                print("[Katharsis] Failed to parse VS Code settings")
+                Log.config.error("Failed to parse VS Code settings")
                 return false
             }
 
@@ -83,7 +83,7 @@ enum VSCodeConfigurator {
             }
 
             if added == 0 {
-                print("[Katharsis] VS Code already configured with all exclusion patterns")
+                Log.config.debug("VS Code already configured with all exclusion patterns")
                 return true
             }
 
@@ -93,10 +93,10 @@ enum VSCodeConfigurator {
             let newData = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
             try newData.write(to: settingsPath)
 
-            print("[Katharsis] Added \(added) exclusion patterns to VS Code settings")
+            Log.config.info("Added \(added) exclusion patterns to VS Code settings")
             return true
         } catch {
-            print("[Katharsis] Failed to update VS Code settings: \(error.localizedDescription)")
+            Log.config.error("Failed to update VS Code settings: \(error.localizedDescription)")
             return false
         }
     }

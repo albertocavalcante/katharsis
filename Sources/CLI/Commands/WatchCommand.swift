@@ -1,5 +1,4 @@
 import ArgumentParser
-import CoreServices
 import Foundation
 import KatharsisCore
 
@@ -22,9 +21,6 @@ struct WatchCommand: ParsableCommand {
 
     @Argument(help: "Path to watch")
     var path: String
-
-    @Flag(name: .long, help: "Also watch subdirectories recursively")
-    var recursive: Bool = false
 
     @Flag(name: .long, help: "Focus on .git directories with lower latency")
     var gitMode: Bool = false
@@ -63,33 +59,35 @@ struct WatchCommand: ParsableCommand {
             Darwin.exit(0)
         }
 
-        // Create monitor with appropriate latency
-        let latency: TimeInterval = gitMode ? 0.1 : 0.5
+        // Create monitor with appropriate configuration
+        let config: FSEventsMonitorConfiguration = gitMode ? .gitPackDirectory : .default
 
-        let monitor = LowLatencyFSMonitor(
+        let monitor = FSEventsMonitor(
             path: absolutePath,
-            latency: latency,
-            recursive: recursive
-        ) { [self] eventPath in
-            handleFileEvent(eventPath)
+            configuration: config
+        ) { [self] eventPaths in
+            for eventPath in eventPaths {
+                handleFileEvent(eventPath)
+            }
         }
 
         monitor.start()
 
         // If git mode, also specifically watch .git/objects/pack directories
-        var gitMonitors: [LowLatencyFSMonitor] = []
+        var gitMonitors: [FSEventsMonitor] = []
         if gitMode {
             let gitDirs = findGitPackDirs(in: absolutePath)
             for gitDir in gitDirs {
                 if verbose {
                     print("Watching git pack dir: \(gitDir)")
                 }
-                let gitMonitor = LowLatencyFSMonitor(
+                let gitMonitor = FSEventsMonitor(
                     path: gitDir,
-                    latency: 0.05, // Very low latency for pack dirs
-                    recursive: false
-                ) { [self] eventPath in
-                    handleFileEvent(eventPath)
+                    configuration: .gitPackDirectory
+                ) { [self] eventPaths in
+                    for eventPath in eventPaths {
+                        handleFileEvent(eventPath)
+                    }
                 }
                 gitMonitor.start()
                 gitMonitors.append(gitMonitor)
@@ -152,86 +150,5 @@ struct WatchCommand: ParsableCommand {
 
         search(in: path, depth: 0)
         return packDirs
-    }
-}
-
-/// Low-latency FSEvents monitor for real-time file watching.
-class LowLatencyFSMonitor {
-    private let path: String
-    private let latency: TimeInterval
-    private let recursive: Bool
-    private let callback: (String) -> Void
-    private var stream: FSEventStreamRef?
-
-    init(path: String, latency: TimeInterval, recursive: Bool, callback: @escaping (String) -> Void) {
-        self.path = path
-        self.latency = latency
-        self.recursive = recursive
-        self.callback = callback
-    }
-
-    func start() {
-        let pathsToWatch = [path] as CFArray
-
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
-            copyDescription: nil
-        )
-
-        var flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents)
-        if !recursive {
-            flags |= FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot)
-        }
-
-        stream = FSEventStreamCreate(
-            nil,
-            { _, info, numEvents, eventPaths, eventFlags, _ in
-                guard let info else { return }
-                let monitor = Unmanaged<LowLatencyFSMonitor>.fromOpaque(info).takeUnretainedValue()
-
-                let paths = unsafeBitCast(eventPaths, to: NSArray.self)
-                let flags = Array(UnsafeBufferPointer(start: eventFlags, count: numEvents))
-
-                for i in 0 ..< numEvents {
-                    let path = paths[i] as! String
-                    let flag = flags[i]
-
-                    // Check for file creation
-                    if flag & UInt32(kFSEventStreamEventFlagItemCreated) != 0 ||
-                        flag & UInt32(kFSEventStreamEventFlagItemModified) != 0
-                    {
-                        if flag & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 {
-                            monitor.callback(path)
-                        }
-                    }
-                }
-            },
-            &context,
-            pathsToWatch,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            latency,
-            flags
-        )
-
-        guard let stream else { return }
-
-        let queue = DispatchQueue(label: "com.katharsis.fsevents", qos: .userInitiated)
-        FSEventStreamSetDispatchQueue(stream, queue)
-        FSEventStreamStart(stream)
-    }
-
-    func stop() {
-        guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        self.stream = nil
-    }
-
-    deinit {
-        stop()
     }
 }

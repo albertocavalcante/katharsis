@@ -201,10 +201,12 @@ class StatusBarController: NSObject {
     private func handleVolumeMount(_ volume: MountedVolume) {
         guard volume.isExFATOrFAT32 else { return }
 
-        print("[Katharsis] Watching volume: \(volume.name) at \(volume.path)")
+        Log.app.info("Watching volume: \(volume.name) at \(volume.path)")
 
-        let monitor = FSEventsMonitor(path: volume.path) { [weak self] path in
-            self?.handleFileCreated(path, volumeName: volume.name)
+        let monitor = FSEventsMonitor(path: volume.path, configuration: .default) { [weak self] paths in
+            for path in paths {
+                self?.handleFileCreated(path, volumeName: volume.name)
+            }
         }
         monitor.start()
         monitors[volume.path] = monitor
@@ -234,7 +236,7 @@ class StatusBarController: NSObject {
     }
 
     private func handleVolumeUnmount(_ volume: MountedVolume) {
-        print("[Katharsis] Stopped watching: \(volume.name)")
+        Log.app.info("Stopped watching: \(volume.name)")
         monitors[volume.path]?.stop()
         monitors.removeValue(forKey: volume.path)
     }
@@ -323,9 +325,7 @@ class StatusBarController: NSObject {
 
     private func showCleanPromptNotification(for volume: MountedVolume) {
         guard isBundledApp else {
-            print(
-                "[Katharsis] \(volume.name) mounted. Clean metadata files? (Run as bundled app for interactive prompts)"
-            )
+            Log.app.info("\(volume.name) mounted. Clean metadata files? (Run as bundled app for interactive prompts)")
             return
         }
 
@@ -355,7 +355,7 @@ class StatusBarController: NSObject {
 
     private func showNotification(title: String, body: String) {
         guard isBundledApp else {
-            print("[Katharsis] \(title): \(body)")
+            Log.app.info("\(title): \(body)")
             return
         }
 
@@ -372,7 +372,7 @@ class StatusBarController: NSObject {
 
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
-                print("[Katharsis] Notification error: \(error.localizedDescription)")
+                Log.app.error("Notification error: \(error.localizedDescription)")
             }
         }
     }
@@ -382,7 +382,7 @@ class StatusBarController: NSObject {
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, error in
             if let error {
-                print("[Katharsis] Notification permission error: \(error.localizedDescription)")
+                Log.app.error("Notification permission error: \(error.localizedDescription)")
             }
         }
     }
@@ -473,7 +473,7 @@ class StatusBarController: NSObject {
 
     private func showFDANotification() {
         guard isBundledApp else {
-            print("[Katharsis] Permission Needed: Grant Full Disk Access to clean all metadata files.")
+            Log.permissions.notice("Permission Needed: Grant Full Disk Access to clean all metadata files.")
             return
         }
 

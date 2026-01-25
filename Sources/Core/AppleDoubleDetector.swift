@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Detects AppleDouble files by validating the magic bytes.
@@ -48,33 +49,45 @@ public enum AppleDoubleDetector {
     /// - Parameter path: The directory path to scan
     /// - Returns: Array of paths to AppleDouble files
     public static func findAppleDoubleFiles(in path: String) -> [String] {
-        let fileManager = FileManager.default
         var results: [String] = []
 
-        // Use shell ls to reliably list all files including hidden AppleDouble files
-        // (FileManager.contentsOfDirectory doesn't return ._ files on macOS)
         func scanDirectory(_ dirPath: String) {
-            let lsResult = ProcessRunner.run("ls", args: ["-la", dirPath])
-            guard lsResult.success else { return }
+            // Use POSIX readdir to list directory contents including AppleDouble files.
+            // FileManager.contentsOfDirectory filters out ._ files on macOS.
+            guard let dir = opendir(dirPath) else {
+                // Permission error or inaccessible directory - silently skip
+                return
+            }
+            defer { closedir(dir) }
 
-            let lines = lsResult.stdout.components(separatedBy: "\n")
-            for line in lines {
-                let components = line.components(separatedBy: " ").filter { !$0.isEmpty }
-                guard components.count >= 9 else { continue }
-                let filename = components[8...].joined(separator: " ")
+            while let entry = readdir(dir) {
+                // Extract filename from dirent using withUnsafePointer to properly convert the tuple
+                let filename = withUnsafePointer(to: entry.pointee.d_name) {
+                    String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+                }
 
                 // Skip . and ..
-                if filename == "." || filename == ".." { continue }
-
-                let itemPath = (dirPath as NSString).appendingPathComponent(filename)
-                var isDirectory: ObjCBool = false
-
-                guard fileManager.fileExists(atPath: itemPath, isDirectory: &isDirectory) else {
+                if filename == "." || filename == ".." {
                     continue
                 }
 
-                if isDirectory.boolValue {
-                    // Recursively scan subdirectories
+                let itemPath = (dirPath as NSString).appendingPathComponent(filename)
+                let itemURL = URL(fileURLWithPath: itemPath)
+
+                // Get resource values to check file type
+                guard let resourceValues = try? itemURL.resourceValues(
+                    forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+                ) else {
+                    continue
+                }
+
+                // Skip symlinks to prevent infinite loops
+                if resourceValues.isSymbolicLink == true {
+                    continue
+                }
+
+                if resourceValues.isDirectory == true {
+                    // Recursively scan subdirectories (but not symlinked ones)
                     scanDirectory(itemPath)
                 } else if filename.hasPrefix("._") {
                     // Potential AppleDouble file - validate magic bytes

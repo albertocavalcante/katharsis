@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Result of cleaning a git repository.
@@ -68,21 +69,38 @@ public enum GitRepoCleaner {
 
         var corrupted: [String] = []
 
-        // Use shell ls -la to reliably list all files including hidden ones
-        let result = ProcessRunner.run("ls", args: ["-la", packDir])
-        if result.success {
-            let lines = result.stdout.components(separatedBy: "\n")
-            for line in lines {
-                // Parse ls output - filename is at the end of each line
-                let components = line.components(separatedBy: " ").filter { !$0.isEmpty }
-                guard components.count >= 9 else { continue }
-                let filename = components[8...].joined(separator: " ")
+        // Use POSIX readdir to list directory contents including AppleDouble files.
+        // FileManager.contentsOfDirectory filters out ._ files on macOS.
+        guard let dir = opendir(packDir) else {
+            // Permission error - return empty
+            return corrupted
+        }
+        defer { closedir(dir) }
 
-                if filename.hasPrefix("._") {
-                    let fullPath = (packDir as NSString).appendingPathComponent(filename)
-                    if AppleDoubleDetector.isAppleDouble(at: fullPath) {
-                        corrupted.append(fullPath)
-                    }
+        while let entry = readdir(dir) {
+            // Extract filename from dirent using withUnsafePointer to properly convert the tuple
+            let filename = withUnsafePointer(to: entry.pointee.d_name) {
+                String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+            }
+
+            // Skip . and ..
+            if filename == "." || filename == ".." {
+                continue
+            }
+
+            let itemPath = (packDir as NSString).appendingPathComponent(filename)
+
+            // Skip symlinks
+            let itemURL = URL(fileURLWithPath: itemPath)
+            if let resourceValues = try? itemURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               resourceValues.isSymbolicLink == true
+            {
+                continue
+            }
+
+            if filename.hasPrefix("._") {
+                if AppleDoubleDetector.isAppleDouble(at: itemPath) {
+                    corrupted.append(itemPath)
                 }
             }
         }

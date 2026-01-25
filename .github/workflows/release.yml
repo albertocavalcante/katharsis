@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Universal Binary
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Cache Swift packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-swift-release-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-release-
+            ${{ runner.os }}-swift-
+
+      - name: Build Universal Binary (arm64 + x86_64)
+        run: swift build -c release --arch arm64 --arch x86_64
+
+      - name: Verify universal binary
+        run: |
+          file .build/apple/Products/Release/katharsis
+          file .build/apple/Products/Release/katharsis | grep -q "universal binary"
+
+      - name: Create tarball
+        run: |
+          cd .build/apple/Products/Release
+          tar -czvf katharsis-darwin-universal.tar.gz katharsis
+          shasum -a 256 katharsis-darwin-universal.tar.gz > katharsis-darwin-universal.tar.gz.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: katharsis-darwin-universal
+          path: |
+            .build/apple/Products/Release/katharsis-darwin-universal.tar.gz
+            .build/apple/Products/Release/katharsis-darwin-universal.tar.gz.sha256
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: katharsis-darwin-universal
+
+      - name: Display SHA256
+        run: |
+          echo "SHA256 for Homebrew formula:"
+          cat katharsis-darwin-universal.tar.gz.sha256
+
+      - name: Create Release
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
+        with:
+          files: |
+            katharsis-darwin-universal.tar.gz
+            katharsis-darwin-universal.tar.gz.sha256
+          generate_release_notes: true

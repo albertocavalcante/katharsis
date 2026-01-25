@@ -119,7 +119,7 @@ public class VolumeWatcher: @unchecked Sendable {
                 return nil
             }
             // swiftlint:disable:next force_cast
-            return CFUUIDCreateString(nil, cfuuid as! CFUUID) as String?
+            return CFUUIDCreateString(nil, (cfuuid as! CFUUID)) as String?
         }()
 
         return MountedVolume(

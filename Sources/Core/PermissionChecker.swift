@@ -33,16 +33,47 @@ public enum PermissionChecker {
 
     // MARK: - Caching
 
-    // Swift 6 concurrency: these are intentionally unchecked as they're
-    // only accessed from the main thread in practice
-    private nonisolated(unsafe) static var cachedStatus: Status?
-    private nonisolated(unsafe) static var cacheTimestamp: Date?
+    // Thread-safe cache for the most recent Full Disk Access status.
+    // Access is synchronized with a lock to avoid data races from
+    // concurrent calls on background queues.
+    private static let cacheLock = NSLock()
+    // These backing vars are protected by cacheLock - nonisolated(unsafe) silences Swift 6 warnings
+    private nonisolated(unsafe) static var _cachedStatus: Status?
+    private nonisolated(unsafe) static var _cacheTimestamp: Date?
     private static let cacheDuration: TimeInterval = 30 // seconds
+
+    private static var cachedStatus: Status? {
+        get {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            return _cachedStatus
+        }
+        set {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            _cachedStatus = newValue
+        }
+    }
+
+    private static var cacheTimestamp: Date? {
+        get {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            return _cacheTimestamp
+        }
+        set {
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            _cacheTimestamp = newValue
+        }
+    }
 
     /// Clears the cached FDA status, forcing a fresh check on next query.
     public static func clearCache() {
-        cachedStatus = nil
-        cacheTimestamp = nil
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        _cachedStatus = nil
+        _cacheTimestamp = nil
     }
 
     // MARK: - TCC Protected Paths

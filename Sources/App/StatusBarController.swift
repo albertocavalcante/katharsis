@@ -225,9 +225,18 @@ class StatusBarController: NSObject {
         switch behavior {
         case .automatic:
             // Clean on background thread to avoid blocking UI
+            // Capture settings before spawning task to avoid MainActor hop
+            let moveToTrash = settingsStore.moveToTrash
+            let logDetailedActivity = settingsStore.logDetailedActivity
+            let showNotifications = settingsStore.showNotifications
             let volumeCopy = volume
             Task.detached(priority: .userInitiated) { [weak self] in
-                await self?.cleanVolume(volumeCopy)
+                await self?.cleanVolumeInBackground(
+                    volumeCopy,
+                    moveToTrash: moveToTrash,
+                    logDetailedActivity: logDetailedActivity,
+                    showNotifications: showNotifications
+                )
             }
         case .ask:
             // Show notification asking if user wants to clean
@@ -282,6 +291,56 @@ class StatusBarController: NSObject {
 
     private func cleanVolume(_ volume: MountedVolume) {
         cleanVolumeAtPath(volume.path, volumeName: volume.name, volumeUUID: volume.uuid)
+    }
+
+    /// Performs volume cleaning off the main actor.
+    /// Heavy work (file system operations) runs on the calling thread,
+    /// then UI updates are dispatched to MainActor.
+    private nonisolated func cleanVolumeInBackground(
+        _ volume: MountedVolume,
+        moveToTrash: Bool,
+        logDetailedActivity: Bool,
+        showNotifications: Bool
+    ) async {
+        let results = Cleaner.cleanDirectoryWithResults(at: volume.path, moveToTrash: moveToTrash)
+        let successfulResults = results.filter(\.success)
+        let count = successfulResults.count
+
+        // Update UI on MainActor
+        await MainActor.run { [weak self] in
+            guard let self else { return }
+
+            cleanedCount += count
+            updateStats()
+
+            // Record in volume settings
+            if let uuid = volume.uuid {
+                volumeSettingsStore.recordCleaning(for: uuid, volumeName: volume.name, filesCleaned: count)
+            }
+
+            // Log to activity store
+            if logDetailedActivity, !successfulResults.isEmpty {
+                let deletedFiles = successfulResults.map { result in
+                    DeletedFile(
+                        originalPath: result.originalPath,
+                        trashPath: result.trashPath,
+                        fileType: .appleDouble,
+                        sizeBytes: result.sizeBytes
+                    )
+                }
+                let event = CleaningEvent(
+                    volumeName: volume.name,
+                    volumePath: volume.path,
+                    filesDeleted: deletedFiles,
+                    wasAutomatic: true
+                )
+                activityLogStore.logEvent(event)
+            }
+
+            if showNotifications, count > 0 {
+                showNotification(title: "Katharsis", body: "Cleaned \(count) AppleDouble files from \(volume.name)")
+            }
+        }
     }
 
     private func cleanVolumeAtPath(_ path: String, volumeName: String, volumeUUID: String?) {
@@ -398,9 +457,18 @@ class StatusBarController: NSObject {
     @objc private func cleanAllVolumes() {
         let volumes = VolumeWatcher.getMountedVolumes().filter(\.isExFATOrFAT32)
         let watchedPaths = Set(monitors.keys)
+        // Capture settings before spawning task to avoid MainActor hop
+        let moveToTrash = settingsStore.moveToTrash
+        let logDetailedActivity = settingsStore.logDetailedActivity
+        let showNotifications = settingsStore.showNotifications
         Task.detached(priority: .userInitiated) { [weak self] in
             for volume in volumes where watchedPaths.contains(volume.path) {
-                await self?.cleanVolume(volume)
+                await self?.cleanVolumeInBackground(
+                    volume,
+                    moveToTrash: moveToTrash,
+                    logDetailedActivity: logDetailedActivity,
+                    showNotifications: showNotifications
+                )
             }
         }
     }

@@ -23,9 +23,7 @@ jobs:
         uses: actions/cache@8b402f58fbc84540c8b491a91e594a4576fec3d7 # v5.0.2
         with:
           path: .build
-          key: ${{ runner.os }}-swift6-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-swift6-
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift') }}
 
       - name: Build
         run: swift build -c release

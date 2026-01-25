@@ -3,7 +3,7 @@
 > **κάθαρσις** (Greek): purification, cleansing
 
 macOS menu bar app that purifies external drives of AppleDouble metadata pollution.
-Open-source replacement for the discontinued BlueHarvest.
+Open-source alternative to BlueHarvest.
 
 ## Installation
 

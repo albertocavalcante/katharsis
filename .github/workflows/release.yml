@@ -11,18 +11,21 @@ permissions:
 jobs:
   build:
     name: Build Universal Binary
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Show Swift version
+        run: swift --version
 
       - name: Cache Swift packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: ${{ runner.os }}-swift-release-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift6-release-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift-release-
-            ${{ runner.os }}-swift-
+            ${{ runner.os }}-swift6-release-
+            ${{ runner.os }}-swift6-
 
       - name: Build Universal Binary (arm64 + x86_64)
         run: swift build -c release --arch arm64 --arch x86_64

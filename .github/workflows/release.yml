@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -14,6 +14,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Show Swift version
         run: swift --version
@@ -26,6 +28,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-swift6-release-
             ${{ runner.os }}-swift6-
+          lookup-only: true
 
       - name: Build Universal Binary (arm64 + x86_64)
         run: swift build -c release --arch arm64 --arch x86_64
